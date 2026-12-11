@@ -1198,16 +1198,18 @@ function clipsDur(){ let s = 0; for (const c of P.clips) s += (c.gap > 0 ? c.gap
 // - se resta nello stesso ordine: le altre restano dove sono (vengono spinte avanti solo se si sovrapporrebbero) e si possono lasciare spazi vuoti
 // - se la porti oltre un'altra clip (in fondo, all'inizio, saltando quelle in mezzo): il buco che lascia si richiude da solo
 //   e, se la lasci sopra una clip, si infila prima o dopo di lei spingendo avanti quelle che seguono (come la timeline magnetica di Final Cut)
-function placeClip(c, ts, base){
+function placeClip(c, ts, base, grab){
   const abs = base || new Map(layout().map(o => [o.c, o.start]));
   const others = P.clips.filter(x => x !== c).sort((a,b) => abs.get(a) - abs.get(b));
   const len = clipLen(c), s0 = abs.has(c) ? abs.get(c) : Infinity;
-  const mid = ts + len/2;   // prima del limite a 0: portata tutta a sinistra va davvero per prima
+  // il nuovo ordine lo decide il punto dove tieni la clip (il mouse o il dito), confrontato con le altre clip dove sono ADESSO:
+  // così una clip lunga presa e spostata di poco non scavalca quelle corte che ha vicino
+  const pt = ts + (grab != null ? clamp(grab, 0, len) : len/2);
   ts = Math.max(0, ts);
   const origIdx = others.filter(x => abs.get(x) < s0).length;
   // posizioni delle altre con il buco di c richiuso
   const closed = new Map(others.map(x => [x, abs.get(x) >= s0 ? Math.max(0, abs.get(x) - len) : abs.get(x)]));
-  let idx = others.findIndex(o => closed.get(o) + clipLen(o)/2 > mid); if (idx < 0) idx = others.length;
+  let idx = others.findIndex(o => abs.get(o) + clipLen(o)/2 > pt); if (idx < 0) idx = others.length;
   const seq = [...others]; seq.splice(idx, 0, c);
   let want;
   if (idx === origIdx){
@@ -2148,7 +2150,8 @@ inner.addEventListener('pointerdown', e => {
   if (clipEl && !h && !(e.metaKey || e.ctrlKey || e.shiftKey) && (clipEl.classList.contains('sel') || e.pointerType === 'mouse')){
     const c = P.clips.find(c => c.id === clipEl.dataset.clip);
     const L0 = layout();
-    drag = { kind:'clipmove', c, x0:e.clientX, y0:e.clientY, moving:false, base:new Map(L0.map(o => [o.c, o.start])), s0:(L0.find(o => o.c === c) || { start:0 }).start, order:[...P.clips], gaps:P.clips.map(x => x.gap || 0), T0:T };
+    const s0g = (L0.find(o => o.c === c) || { start:0 }).start;
+    drag = { kind:'clipmove', c, grab:tOf(e.clientX - inner.getBoundingClientRect().left) - s0g, x0:e.clientX, y0:e.clientY, moving:false, base:new Map(L0.map(o => [o.c, o.start])), s0:(L0.find(o => o.c === c) || { start:0 }).start, order:[...P.clips], gaps:P.clips.map(x => x.gap || 0), T0:T };
     inner.setPointerCapture(e.pointerId);
     if (clipEl.classList.contains('sel')) e.preventDefault();
     return;
@@ -2270,7 +2273,7 @@ function dragMove(e){
     drag.toOver = c.kind !== 'card' && e.clientY < orc.bottom + 2;
     $('#trO').classList.toggle('droptgt', drag.toOver);
     if (drag.toOver){ drag.ts = ts; showSnapLine(ts); renderTimeline(); return; }
-    placeClip(c, ts === 0 ? Math.min(0, rawTs) : ts, drag.base);
+    placeClip(c, ts === 0 ? Math.min(0, rawTs) : ts, drag.base, drag.grab);
     showSnapLine(hit);
     renderTimeline();
     return;
@@ -4628,7 +4631,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T01:55:00';
+const APP_BUILD = '2026-12-11T02:00:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
