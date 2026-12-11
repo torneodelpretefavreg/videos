@@ -2573,6 +2573,8 @@ function seg(id, opts, val){ return `<div class="seg" data-seg="${id}" role="gro
 function range(id, label, min, max, step, val, fmt){ return `<div class="grp"><label class="lab" for="${id}">${label}<output id="${id}_o">${fmt(val)}</output></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}"></div>`; }
 function swatches(id, val){ return `<div class="sw" data-sw="${id}">${SWATCH.map(c => `<button type="button" style="background:${c}" data-v="${c}" aria-label="Colore ${c}" aria-pressed="${c===val}"></button>`).join('')}<input type="color" id="${id}_c" value="${val}" aria-label="Colore personalizzato"></div>`; }
 const pct = v => Math.round(v*100) + '%';
+const fmtX = v => String(Math.round(v*100)/100).replace('.', ',') + '×';
+const markSeg = (key, v) => document.querySelectorAll(`[data-seg="${key}"] button`).forEach(b => b.setAttribute('aria-pressed', String(Math.abs(+b.dataset.v - v) < 1e-6)));
 const secs = v => (+v).toFixed(1).replace('.',',') + ' s';
 const fadeOpts = [[0,'No'],[0.3,'0,3 s'],[0.6,'0,6 s'],[1,'1 s']];
 
@@ -2621,7 +2623,7 @@ function renderInspector(){
         ${range('cin','Inizio',0,m?m.duration:10,0.01,c.in,secs)}
         ${range('cout','Fine',0,m?m.duration:10,0.01,c.out,secs)}</div>`;
     }
-    if (c.kind === 'video') h += `<div class="grp"><div class="lab">Velocità</div>${seg('cspd',SPEEDS,spd(c))}${spd(c) !== 1 ? '<p class="note">Con velocità diversa da 1× l’audio originale della clip è spento.</p>' : ''}</div>`;
+    if (c.kind === 'video') h += `<div class="grp"><div class="lab">Velocità</div>${seg('cspd',SPEEDS,spd(c))}${range('cspdr','Personalizzata',0.1,4,0.05,spd(c),fmtX)}${spd(c) !== 1 ? '<p class="note">Con velocità diversa da 1× l’audio originale della clip è spento.</p>' : ''}</div>`;
     if (c.kind !== 'video') h += range('cdur','Durata',0.5,15,0.1,c.dur,secs);
     const isLast = idx === P.clips.length - 1, tr = c.trans || { type:'none', dur:0.5 };
     h += `<div class="grp"><div class="lab">Transizione verso la clip dopo</div>${isLast ? '<p class="note">È l’ultima clip: la transizione si usa tra due clip.</p>' : seg('ctr',TRANS,tr.type) + (tr.type !== 'none' ? seg('ctd',[[0.3,'Veloce'],[0.5,'Media'],[0.8,'Lenta']],tr.dur) : '') + `<button class="btn" data-act="alltr">Usa su tutte le clip</button>`}</div>
@@ -2663,7 +2665,7 @@ function renderInspector(){
       <div class="row"><button class="btn primary" data-act="cut">Taglia qui</button></div>
       ${range('mvol','Volume',0,1,0.01,au.volume,pct)}
       ${range('moff','Parti dal punto del brano',0,m?Math.max(0,m.duration-1):0,0.1,au.offset,v=>fmtT(+v).replace(/\.\d+$/,''))}
-      <div class="grp"><div class="lab">Velocità</div>${seg('aspd',A_SPEEDS,aspd(au))}${aspd(au) !== 1 ? `<div class="lab" style="margin-top:8px">Tono</div>${seg('apitch',[['keep','Voce naturale'],['tape','Effetto giradischi']],au.pitch === 'tape' ? 'tape' : 'keep')}<p class="note">${au.pitch === 'tape' ? 'Come un disco: più veloce = più acuto, più lento = più grave.' : 'Parla più veloce o più lento ma con lo stesso tono di voce.'}</p>` : ''}</div>
+      <div class="grp"><div class="lab">Velocità</div>${seg('aspd',A_SPEEDS,aspd(au))}${range('aspdr','Personalizzata',0.5,3,0.05,aspd(au),fmtX)}<div class="lab" style="margin-top:8px">Tono quando cambi velocità</div>${seg('apitch',[['keep','Voce naturale'],['tape','Effetto giradischi']],au.pitch === 'tape' ? 'tape' : 'keep')}<p class="note">${au.pitch === 'tape' ? 'Come un disco: più veloce = più acuto, più lento = più grave.' : 'Parla più veloce o più lento ma con lo stesso tono di voce.'}</p></div>
       <div class="grp"><div class="lab">Entrata graduale</div>${seg('mfi',[[0,'No'],[1,'1 s'],[2,'2 s'],[3,'3 s']],au.fadeIn)}</div>
       <div class="grp"><div class="lab">Sfuma alla fine</div>${seg('mfo',[[0,'No'],[1,'1 s'],[2,'2 s'],[3,'3 s']],au.fadeOut)}</div>
       <div class="grp"><div class="lab">In timeline <output id="aTimes">${fmtT(au.start)} → ${fmtT(au.start + audLen(au))}</output></div>
@@ -2738,6 +2740,9 @@ insp.addEventListener('input', e => {
     case 'tcol_c': edit(() => o.color = v, { timeline:false }); markSw('tcol', v); break;
     case 'tbg_c': edit(() => o.bg = v, { timeline:false }); markSw('tbg', v); break;
     case 'mvol': edit(() => o.volume = +v, { timeline:false }); setOut(pct(+v)); break;
+    // velocità personalizzata (cursore): video e audio
+    case 'cspdr': { const ns = Math.round(+v*100)/100; edit(() => { o.speed = ns === 1 ? undefined : ns; const L = layout().find(x => x.c === o); if (L && (T < L.start || T > L.start + L.len)) T = L.start; }, { seek:true }); setOut(fmtX(ns)); markSeg('cspd', ns); syncInspector(); break; }
+    case 'aspdr': { const ns = Math.round(+v*100)/100; edit(() => { const span = audLen(o)*aspd(o); o.speed = ns === 1 ? undefined : ns; o.len = span/ns; if (T < o.start || T >= o.start + audLen(o)) T = o.start; }, { seek:true }); setOut(fmtX(ns)); markSeg('aspd', ns); syncInspector(); break; }
     case 'osize': edit(() => o.size = +v, { timeline:false }); setOut(pct(+v)); break;
     case 'ox': edit(() => o.x = +v, { timeline:false }); setOut(Math.round(v*100)+'%'); break;
     case 'oy': edit(() => o.y = +v, { timeline:false }); setOut(Math.round(v*100)+'%'); break;
@@ -4704,7 +4709,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T03:50:00';
+const APP_BUILD = '2026-12-11T03:55:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
