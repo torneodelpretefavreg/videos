@@ -1253,9 +1253,11 @@ function segGain(item, lt){
   return f;
 }
 // lunghezza reale di un brano in timeline (non oltre la fine del file)
+// velocità di un brano (1 = normale). a.len è la durata in timeline; dal file si leggono len × velocità secondi
+const aspd = a => a.speed || 1;
 function audLen(a){
   const m = media.get(a.mediaId);
-  return m ? Math.max(0.1, Math.min(a.len, m.duration - a.offset)) : Math.min(a.len, 600);
+  return m ? Math.max(0.1, Math.min(a.len, (m.duration - a.offset)/aspd(a))) : Math.min(a.len, 600);
 }
 function audiosEnd(){ return P.audios.reduce((e,a) => Math.max(e, a.start + audLen(a)), 0); }
 // Durata: comandano le clip; senza clip valgono i brani audio; i testi possono allungarla
@@ -1437,6 +1439,7 @@ const TRANS = [['none','Taglio'],['dissolve','Dissolvenza'],['black','Nero'],['w
 const LOOKS = [['none','Nessuno'],['bw','B/N'],['vivid','Vivace'],['warm','Caldo'],['cool','Freddo'],['vintage','Vintage'],['cinema','Cinema'],['night','Notte']];
 const MOTIONS = [['none','Fermo'],['zin','Zoom in'],['zout','Zoom out'],['pulse','Pulsazione'],['shake','Tremolio'],['pan','Panoramica']];
 const SPEEDS = [[0.25,'¼×'],[0.5,'½×'],[1,'1×'],[1.5,'1,5×'],[2,'2×']];
+const A_SPEEDS = [[0.5,'½×'],[0.75,'0,75×'],[1,'1×'],[1.25,'1,25×'],[1.5,'1,5×'],[2,'2×']];
 
 // fotogrammi fermi per le transizioni (si leggono da un video "gemello" per non disturbare l'anteprima)
 const grabEls = new Map(), frameCache = new Map(), exportFrames = new Map(), grabPending = new Set();
@@ -1909,7 +1912,10 @@ function syncMedia(force){
     const m = media.get(a.mediaId); if (!m || m.type !== 'audio') continue;
     const L = audLen(a), endT = Math.min(a.start + L, tot);
     if (T < a.start || T >= endT || live.has(m.el)) continue;
-    const el = m.el, lt = T - a.start, target = a.offset + lt;
+    const el = m.el, lt = T - a.start, sp = aspd(a), target = a.offset + lt*sp, base = rate*sp;
+    // voce naturale = stesso tono anche più veloce o più lenta; effetto giradischi = più acuta se accelerata
+    const keepPitch = a.pitch !== 'tape';
+    if (el.preservesPitch !== keepPitch) try { el.preservesPitch = keepPitch; el.webkitPreservesPitch = keepPitch; } catch(e){}
     let g = 1;
     if (a.fadeIn > 0 && lt < a.fadeIn) g = lt/a.fadeIn;
     if (a.fadeOut > 0 && T > endT - a.fadeOut) g = Math.min(g, (endT - T)/a.fadeOut);
@@ -1918,15 +1924,15 @@ function syncMedia(force){
     // Sull'iPhone l'audio parte sempre un po' in ritardo, quindi saltava avanti di continuo e si perdevano pezzi di parole.
     // Ora: salto solo se è sfasato tanto (oltre 1 s) o se riparto; per piccoli sfasamenti lo faccio andare un filo
     // più veloce o più lento finché non si riallinea, senza tagli. Appena partito gli lascio il tempo di avviarsi.
-    const now = performance.now(), drift = el.currentTime - target;
+    const now = performance.now(), drift = (el.currentTime - target)/sp;
     if (force || (!el.seeking && now - (m._playT || 0) > 900 && Math.abs(drift) > 1.0)){ el.currentTime = target; m._playT = now; }
     else if (!el.paused && !el.seeking && now - (m._playT || 0) > 900){
       // correggo solo oltre 0,2 s e smetto sotto 0,05 s: sotto quella soglia non si sente e cambiare velocità di continuo darebbe fastidio
       if (Math.abs(drift) > 0.2) m._nudge = true; else if (Math.abs(drift) < 0.05) m._nudge = false;
-      const want = m._nudge ? rate*(drift > 0 ? 0.95 : 1.05) : rate;
-      if (Math.abs(el.playbackRate - want) > 0.001) try { el.playbackRate = want; el.preservesPitch = true; } catch(e){}
+      const want = m._nudge ? base*(drift > 0 ? 0.95 : 1.05) : base;
+      if (Math.abs(el.playbackRate - want) > 0.001) try { el.playbackRate = want; } catch(e){}
     }
-    if (el.paused){ try { el.playbackRate = rate; } catch(e){} m._playT = now; el.play().catch(()=>{}); }
+    if (el.paused){ try { el.playbackRate = base; } catch(e){} m._playT = now; el.play().catch(()=>{}); }
     live.add(el);
   }
   for (const m of media.values()) if (m.type === 'audio' && !live.has(m.el) && !m.el.paused) m.el.pause();
@@ -2127,7 +2133,7 @@ function renderTimeline(){
     const isSel = (sel && sel.type === 'audio' && sel.id === au.id) || inMulti('audio', au.id);
     const segs = (au.vsegs || []).map(sg => `<i class="vseg" style="left:${LW(sg.a, 0, 0)};width:${LW(sg.b-sg.a, 0, 2)};--v:${Math.min(1, sg.v)}"></i>`).join('');
     const fades = (au.fadeIn ? `<i class="afade in" style="width:${LW(au.fadeIn, 0, 0)}"></i>` : '') + (au.fadeOut ? `<i class="afade out" style="width:${LW(au.fadeOut, 0, 0)}"></i>` : '');
-    a += `<div class="bar audio${isSel?' sel':''}" data-audio="${au.id}" style="top:${arowOf.get(au.id)*(AH+GAP)}px;bottom:auto;height:${AH}px;left:${LX(au.start)};width:${LW(audLen(au), 2, 6)}">${segs}${fades}<span class="bname">♪ ${esc(au.name || 'Audio')}</span><div class="h l" data-h="l"></div><div class="h r" data-h="r"></div></div>`;
+    a += `<div class="bar audio${isSel?' sel':''}" data-audio="${au.id}" style="top:${arowOf.get(au.id)*(AH+GAP)}px;bottom:auto;height:${AH}px;left:${LX(au.start)};width:${LW(audLen(au), 2, 6)}">${segs}${fades}<span class="bname">♪ ${esc(au.name || 'Audio')}${aspd(au) !== 1 ? ' · ' + String(aspd(au)).replace('.', ',') + '×' : ''}</span><div class="h l" data-h="l"></div><div class="h r" data-h="r"></div></div>`;
   }
   if (!P.audios.length) a = `<div class="lane-empty" style="left:${X0}px">Audio</div>`;
   prefetchFrames();
@@ -2327,9 +2333,9 @@ function dragMove(e){
     if (drag.side === 'm'){ const r = snapRange(Math.max(0, drag.s0 + d), drag.l0, a, ex); a.start = Math.max(0, r.s); a.len = drag.l0; T = a.start; hit = r.hit; }
     else if (drag.side === 'l'){
       const v = snapT(drag.s0 + d, a, ex);
-      const dd = clamp(v - drag.s0, -Math.min(drag.s0, drag.o0), drag.l0 - 0.3);
-      a.start = drag.s0 + dd; a.offset = drag.o0 + dd; a.len = drag.l0 - dd; T = a.start; if (v !== drag.s0 + d) hit = a.start;
-    } else { const v = snapT(drag.s0 + drag.l0 + d, a, ex); a.len = clamp(v - a.start, 0.3, fileDur - a.offset); T = a.start + a.len - 0.05; if (v !== drag.s0 + drag.l0 + d) hit = a.start + a.len; }
+      const dd = clamp(v - drag.s0, -Math.min(drag.s0, drag.o0/aspd(a)), drag.l0 - 0.3);
+      a.start = drag.s0 + dd; a.offset = Math.max(0, drag.o0 + dd*aspd(a)); a.len = drag.l0 - dd; T = a.start; if (v !== drag.s0 + d) hit = a.start;
+    } else { const v = snapT(drag.s0 + drag.l0 + d, a, ex); a.len = clamp(v - a.start, 0.3, (fileDur - a.offset)/aspd(a)); T = a.start + a.len - 0.05; if (v !== drag.s0 + drag.l0 + d) hit = a.start + a.len; }
     showSnapLine(hit);
     T = clamp(T, 0, total());
     renderTimeline(); updateTime(); syncInspector();
@@ -2657,6 +2663,7 @@ function renderInspector(){
       <div class="row"><button class="btn primary" data-act="cut">Taglia qui</button></div>
       ${range('mvol','Volume',0,1,0.01,au.volume,pct)}
       ${range('moff','Parti dal punto del brano',0,m?Math.max(0,m.duration-1):0,0.1,au.offset,v=>fmtT(+v).replace(/\.\d+$/,''))}
+      <div class="grp"><div class="lab">Velocità</div>${seg('aspd',A_SPEEDS,aspd(au))}${aspd(au) !== 1 ? `<div class="lab" style="margin-top:8px">Tono</div>${seg('apitch',[['keep','Voce naturale'],['tape','Effetto giradischi']],au.pitch === 'tape' ? 'tape' : 'keep')}<p class="note">${au.pitch === 'tape' ? 'Come un disco: più veloce = più acuto, più lento = più grave.' : 'Parla più veloce o più lento ma con lo stesso tono di voce.'}</p>` : ''}</div>
       <div class="grp"><div class="lab">Entrata graduale</div>${seg('mfi',[[0,'No'],[1,'1 s'],[2,'2 s'],[3,'3 s']],au.fadeIn)}</div>
       <div class="grp"><div class="lab">Sfuma alla fine</div>${seg('mfo',[[0,'No'],[1,'1 s'],[2,'2 s'],[3,'3 s']],au.fadeOut)}</div>
       <div class="grp"><div class="lab">In timeline <output id="aTimes">${fmtT(au.start)} → ${fmtT(au.start + audLen(au))}</output></div>
@@ -2775,6 +2782,20 @@ insp.addEventListener('click', e => {
       if (L) T = key === 'cspd' ? L.start : clamp(L.start + L.len - Math.min(o.trans ? o.trans.dur : 0.5, L.len)*0.9, 0, total());
     }, { rebuild:true, seek:true });
     if (key !== 'cspd' && v !== 'none'){ setTimeout(() => { if (!playing) play(); }, 60); }
+    return;
+  }
+  if (segB && o && sel && sel.type === 'audio' && ['aspd','apitch'].includes(segB.parentElement.dataset.seg)){
+    const key = segB.parentElement.dataset.seg, v = segB.dataset.v; pendingSnap = true;
+    edit(() => {
+      if (key === 'aspd'){
+        // stesso pezzo di brano, solo più corto o più lungo in timeline
+        const span = audLen(o)*aspd(o), ns = +v;
+        o.speed = ns === 1 ? undefined : ns; o.len = span/ns;
+        if (o.fadeIn) o.fadeIn = Math.min(o.fadeIn, o.len/2); if (o.fadeOut) o.fadeOut = Math.min(o.fadeOut, o.len/2);
+      } else o.pitch = v === 'tape' ? 'tape' : undefined;
+      if (T < o.start || T >= o.start + audLen(o)) T = o.start;
+    }, { rebuild:true, seek:true });
+    renderInspector();
     return;
   }
   if (segB && o && sel && sel.type === 'over'){
@@ -2990,7 +3011,7 @@ function split(){
     const a = findSel(), L = audLen(a);
     if (T > a.start + 0.2 && T < a.start + L - 0.2){
       snapshot(); const lt = T - a.start;
-      const b = { ...a, id:uid(), start:T, offset:a.offset + lt, len:L - lt, fadeIn:0, vsegs:(a.vsegs || []).map(s => ({ ...s, a:s.a - lt, b:s.b - lt })).filter(s => s.b > 0) }; a.len = lt; a.fadeOut = 0;
+      const b = { ...a, id:uid(), start:T, offset:a.offset + lt*aspd(a), len:L - lt, fadeIn:0, vsegs:(a.vsegs || []).map(s => ({ ...s, a:s.a - lt, b:s.b - lt })).filter(s => s.b > 0) }; a.len = lt; a.fadeOut = 0;
       a.vsegs = (a.vsegs || []).filter(s => s.a < lt);
       P.audios.push(b); sel = { type:'audio', id:b.id }; refresh(true); return;
     }
@@ -3825,18 +3846,59 @@ async function renderMix(dur, sr = 48000){
     if (!buf){ note(a.mediaId, false); continue; }
     if (a.offset >= buf.duration || a.start >= dur) continue;
     note(a.mediaId, true);
-    const L = Math.min(audLen(a), buf.duration - a.offset, dur - a.start); if (L <= 0) continue;
-    const src = oc.createBufferSource(); src.buffer = buf;
+    const sp = aspd(a);
+    const L = Math.min(audLen(a), (buf.duration - a.offset)/sp, dur - a.start); if (L <= 0) continue;
+    const src = oc.createBufferSource();
+    let srcOff = a.offset, srcDur = L;
+    if (sp === 1) src.buffer = buf;
+    else if (a.pitch === 'tape'){ src.buffer = buf; src.playbackRate.value = sp; srcDur = L*sp; }
+    else { src.buffer = stretchAudio(oc, buf, a.offset, L*sp, sp); srcOff = 0; srcDur = Math.min(L, src.buffer.duration); }
     const g = oc.createGain(); src.connect(g); g.connect(segNode(oc, a, a.start));
     const v = a.volume, s0 = a.start, e0 = a.start + L;
     const fi = Math.min(a.fadeIn || 0, L/2), fo = Math.min(a.fadeOut || 0, L/2);
     g.gain.setValueAtTime(fi > 0 ? 0 : v, s0);
     if (fi > 0) g.gain.linearRampToValueAtTime(v, s0 + fi);
     if (fo > 0){ g.gain.setValueAtTime(v, e0 - fo); g.gain.linearRampToValueAtTime(0, e0); }
-    src.start(s0, a.offset, L); any = true;
+    src.start(s0, srcOff, srcDur); any = true;
   }
   if (!any) return null;
   return await oc.startRendering();
+}
+// cambia la velocità di un pezzo di audio senza cambiare il tono (WSOLA: sovrappone pezzetti di ~46 ms scegliendo
+// ogni volta il punto che combacia meglio col precedente, così la voce resta naturale)
+function stretchAudio(oc, buf, start, span, s){
+  const sr = buf.sampleRate, ch = buf.numberOfChannels;
+  const i0 = Math.max(0, Math.floor(start*sr)), inLen = Math.max(0, Math.min(Math.floor(span*sr), buf.length - i0));
+  const outLen = Math.max(1, Math.floor(inLen/s));
+  const N = Math.max(512, 1 << Math.round(Math.log2(sr*0.046))), Hs = N >> 1, tol = N >> 2, CL = N >> 1;
+  const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5*Math.cos(2*Math.PI*i/N);
+  const src = []; for (let c = 0; c < ch; c++) src.push(buf.getChannelData(c).subarray(i0, i0 + inLen));
+  const mono = new Float32Array(inLen); for (let c = 0; c < ch; c++){ const d = src[c]; for (let i = 0; i < inLen; i++) mono[i] += d[i]/ch; }
+  const out = oc.createBuffer(ch, outLen, sr), od = []; for (let c = 0; c < ch; c++) od.push(out.getChannelData(c));
+  const wsum = new Float32Array(outLen + N);
+  const maxPos = Math.max(0, inLen - N);
+  let prev = 0;
+  for (let k = 0, op = 0; op < outLen; k++, op += Hs){
+    let best = Math.min(maxPos, Math.round(k*Hs*s));
+    if (k > 0){
+      const nat = prev + Hs;
+      if (nat + CL < inLen){
+        let bv = -Infinity; const lo = Math.max(0, best - tol), hi = Math.min(maxPos, best + tol);
+        for (let cand = lo; cand <= hi; cand += 2){
+          let acc = 0; for (let j = 0; j < CL && cand + j < inLen && nat + j < inLen; j += 4) acc += mono[nat + j]*mono[cand + j];
+          if (acc > bv){ bv = acc; best = cand; }
+        }
+      }
+    }
+    for (let c = 0; c < ch; c++){
+      const d = src[c], o = od[c];
+      for (let i = 0; i < N && op + i < outLen && best + i < inLen; i++) o[op + i] += d[best + i]*win[i];
+    }
+    for (let i = 0; i < N && op + i < outLen; i++) wsum[op + i] += win[i];
+    prev = best;
+  }
+  for (let c = 0; c < ch; c++){ const o = od[c]; for (let i = 0; i < outLen; i++) if (wsum[i] > 1e-3) o[i] /= wsum[i]; }
+  return out;
 }
 function seekTo(el, time){
   return new Promise(res => {
@@ -4642,7 +4704,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T03:35:00';
+const APP_BUILD = '2026-12-11T03:50:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
