@@ -1914,8 +1914,19 @@ function syncMedia(force){
     if (a.fadeIn > 0 && lt < a.fadeIn) g = lt/a.fadeIn;
     if (a.fadeOut > 0 && T > endT - a.fadeOut) g = Math.min(g, (endT - T)/a.fadeOut);
     try { el.volume = clamp(a.volume*g*segGain(a, lt), 0, 1); } catch(e){}
-    if (force || Math.abs(el.currentTime - target) > 0.5) el.currentTime = target;
-    if (el.paused){ try { el.playbackRate = rate; } catch(e){} el.play().catch(()=>{}); }
+    // audio fuori tempo rispetto al video: prima lo riposizionavo appena sfasava di mezzo secondo.
+    // Sull'iPhone l'audio parte sempre un po' in ritardo, quindi saltava avanti di continuo e si perdevano pezzi di parole.
+    // Ora: salto solo se è sfasato tanto (oltre 1 s) o se riparto; per piccoli sfasamenti lo faccio andare un filo
+    // più veloce o più lento finché non si riallinea, senza tagli. Appena partito gli lascio il tempo di avviarsi.
+    const now = performance.now(), drift = el.currentTime - target;
+    if (force || (!el.seeking && now - (m._playT || 0) > 900 && Math.abs(drift) > 1.0)){ el.currentTime = target; m._playT = now; }
+    else if (!el.paused && !el.seeking && now - (m._playT || 0) > 900){
+      // correggo solo oltre 0,2 s e smetto sotto 0,05 s: sotto quella soglia non si sente e cambiare velocità di continuo darebbe fastidio
+      if (Math.abs(drift) > 0.2) m._nudge = true; else if (Math.abs(drift) < 0.05) m._nudge = false;
+      const want = m._nudge ? rate*(drift > 0 ? 0.95 : 1.05) : rate;
+      if (Math.abs(el.playbackRate - want) > 0.001) try { el.playbackRate = want; el.preservesPitch = true; } catch(e){}
+    }
+    if (el.paused){ try { el.playbackRate = rate; } catch(e){} m._playT = now; el.play().catch(()=>{}); }
     live.add(el);
   }
   for (const m of media.values()) if (m.type === 'audio' && !live.has(m.el) && !m.el.paused) m.el.pause();
@@ -4631,7 +4642,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T03:25:00';
+const APP_BUILD = '2026-12-11T03:35:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
