@@ -1194,14 +1194,44 @@ const clipLen = c => c.kind === 'video' ? Math.max(0.05, (c.out - c.in)/spd(c)) 
 // traccia principale: ogni clip può avere uno spazio vuoto (nero) prima di sé: c.gap secondi
 function layout(){ let s = 0; return P.clips.map(c => { s += c.gap > 0 ? c.gap : 0; const o = { c, start:s, len:clipLen(c) }; s += o.len; return o; }); }
 function clipsDur(){ let s = 0; for (const c of P.clips) s += (c.gap > 0 ? c.gap : 0) + clipLen(c); return s; }
-// mette la clip c al tempo ts: le altre restano dove sono, vengono spinte avanti solo se si sovrapporrebbero
+// mette la clip c al tempo ts.
+// - se resta nello stesso ordine: le altre restano dove sono (vengono spinte avanti solo se si sovrapporrebbero) e si possono lasciare spazi vuoti
+// - se la porti oltre un'altra clip (in fondo, all'inizio, saltando quelle in mezzo): il buco che lascia si richiude da solo
+//   e, se la lasci sopra una clip, si infila prima o dopo di lei spingendo avanti quelle che seguono (come la timeline magnetica di Final Cut)
 function placeClip(c, ts, base){
   const abs = base || new Map(layout().map(o => [o.c, o.start]));
   const others = P.clips.filter(x => x !== c).sort((a,b) => abs.get(a) - abs.get(b));
-  const len = clipLen(c), mid = Math.max(0, ts) + len/2;
-  let idx = others.findIndex(o => abs.get(o) + clipLen(o)/2 > mid); if (idx < 0) idx = others.length;
+  const len = clipLen(c), s0 = abs.has(c) ? abs.get(c) : Infinity;
+  const mid = ts + len/2;   // prima del limite a 0: portata tutta a sinistra va davvero per prima
+  ts = Math.max(0, ts);
+  const origIdx = others.filter(x => abs.get(x) < s0).length;
+  // posizioni delle altre con il buco di c richiuso
+  const closed = new Map(others.map(x => [x, abs.get(x) >= s0 ? Math.max(0, abs.get(x) - len) : abs.get(x)]));
+  let idx = others.findIndex(o => closed.get(o) + clipLen(o)/2 > mid); if (idx < 0) idx = others.length;
   const seq = [...others]; seq.splice(idx, 0, c);
-  const want = new Map(abs); want.set(c, Math.max(0, ts));
+  let want;
+  if (idx === origIdx){
+    want = new Map(abs); want.set(c, ts);
+  } else {
+    want = new Map(closed);
+    const overlaps = others.some(o => ts < closed.get(o) + clipLen(o) - 0.01 && ts + len > closed.get(o) + 0.01);
+    const prev = others[idx - 1], next = others[idx];
+    const prevEnd = prev ? closed.get(prev) + clipLen(prev) : 0;
+    if (overlaps){
+      // lasciata sopra un'altra clip: si infila lì e tutto quello che viene dopo slitta avanti
+      const at = next ? Math.max(prevEnd, closed.get(next)) : prevEnd;
+      want.set(c, at);
+      for (let k = idx; k < others.length; k++) want.set(others[k], closed.get(others[k]) + len);
+    } else {
+      // in uno spazio vuoto: resta lì; se è vicina alla clip prima o dopo, si attacca
+      const tol = Math.max(1, 24/Math.max(pps, 0.001));
+      let st = ts;
+      if (!next) st = prevEnd;   // portata in fondo: si attacca all'ultima clip, niente nero in mezzo
+      else if (Math.abs(st - prevEnd) < tol) st = prevEnd;
+      else if (next && Math.abs(st + len - closed.get(next)) < tol) st = closed.get(next) - len;
+      want.set(c, Math.max(prevEnd, st));
+    }
+  }
   let cur = 0;
   for (const x of seq){ const st = Math.max(want.has(x) ? want.get(x) : cur, cur); const g = st - cur; x.gap = g > 0.01 ? Math.round(g*1000)/1000 : 0; cur += x.gap + clipLen(x); }
   P.clips = seq;
@@ -2137,7 +2167,52 @@ inner.addEventListener('pointerdown', e => {
   if ((e.metaKey || e.ctrlKey || e.shiftKey) && (clipEl || textEl || audEl)){ drag = { kind:'tap', x0:e.clientX, y0:e.clientY, clipEl, textEl, audEl, clientX:e.clientX }; return; }
   drag = { kind:'tap', x0:e.clientX, y0:e.clientY, clipEl, textEl, audEl, clientX:e.clientX };
 });
+// mentre trascini un elemento verso il bordo della timeline, la timeline scorre da sola (anche tenendo il dito fermo)
+// e l'elemento resta sotto al dito: così lo porti in fondo o all'inizio scavalcando quello che c'è in mezzo
+const SHIFT_KINDS = new Set(['clipmove','trim','text','audio','over']);
+let dragPtr = null, edgeRaf = 0;
+inner.addEventListener('pointerdown', () => { if (drag) drag.sl0 = scroller.scrollLeft; });
 inner.addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (drag.sl0 == null) drag.sl0 = scroller.scrollLeft;
+  dragPtr = { clientX:e.clientX, clientY:e.clientY, type:e.type, pointerType:e.pointerType };
+  dragStep();
+  edgeLoop();
+});
+function dragStep(){
+  if (!drag || !dragPtr) return;
+  const ds = scroller.scrollLeft - (drag.sl0 ?? scroller.scrollLeft);
+  dragMove(SHIFT_KINDS.has(drag.kind) ? { ...dragPtr, clientX:dragPtr.clientX + ds } : dragPtr);
+}
+function edgeActive(){
+  if (!drag || !SHIFT_KINDS.has(drag.kind)) return false;
+  return drag.kind === 'clipmove' ? !!drag.moving : !!drag.snap;
+}
+function edgeLoop(){
+  if (edgeRaf) return;
+  const tick = () => {
+    edgeRaf = 0;
+    if (!edgeActive() || !dragPtr) return;
+    const r = scroller.getBoundingClientRect(), x = dragPtr.clientX, zone = Math.min(60, r.width/6);
+    let v = 0;
+    if (x < r.left + zone) v = -(r.left + zone - x); else if (x > r.right - zone) v = x - (r.right - zone);
+    if (!v) return;
+    const before = scroller.scrollLeft;
+    let step = clamp(Math.sign(v)*Math.ceil(Math.abs(v)/3), -28, 28);
+    // non scorrere all'infinito: al massimo poco oltre la fine di tutto il resto
+    if (step > 0){
+      const endT = Math.max(drag.kind === 'clipmove' ? P.clips.filter(x => x !== drag.c).reduce((e2, x) => e2 + (x.gap || 0) + clipLen(x), 0) + clipLen(drag.c) : total(), audiosEnd()) + 3;
+      const maxL = Math.max(0, xOf(endT) - scroller.clientWidth + 40);
+      if (scroller.scrollLeft >= maxL) step = 0; else step = Math.min(step, maxL - scroller.scrollLeft);
+    }
+    if (!step) return;
+    scroller.scrollLeft += step;
+    if (scroller.scrollLeft !== before) dragStep();
+    edgeRaf = requestAnimationFrame(tick);
+  };
+  edgeRaf = requestAnimationFrame(tick);
+}
+function dragMove(e){
   if (!drag) return;
   if (drag.kind === 'scrub'){ scrubTo(e); return; }
   if (drag.kind === 'trim'){
@@ -2176,14 +2251,14 @@ inner.addEventListener('pointermove', e => {
       drag.moving = true; pause(); snapshot();
       sel = { type:'clip', id:drag.c.id }; document.body.classList.add('clipdrag');
     }
-    const r = scroller.getBoundingClientRect();
-    if (e.clientX < r.left + 30) scroller.scrollLeft -= 10; else if (e.clientX > r.right - 30) scroller.scrollLeft += 10;
     // spostamento libero: la clip va dove la porti, le altre restano ferme (vengono spinte solo se serve)
     const c = drag.c, len = clipLen(c);
-    let ts = Math.max(0, drag.s0 + (e.clientX - drag.x0)/pps), hit = null;
+    const rawTs = drag.s0 + (e.clientX - drag.x0)/pps;
+    let ts = Math.max(0, rawTs), hit = null;
     if (snapOn){
       const pts = [0, drag.T0];
-      for (const [x, st] of drag.base) if (x !== c) pts.push(st, st + clipLen(x));
+      const s0c = drag.base.get(c);
+      for (const [x, st] of drag.base) if (x !== c){ pts.push(st, st + clipLen(x)); if (st >= s0c){ pts.push(st - len, st); } }
       P.texts.forEach(x => pts.push(x.start, x.end)); P.audios.forEach(a => pts.push(a.start, a.start + audLen(a)));
       const tol = 12/pps; let best = null, bd = tol;
       for (const p of pts){ const d1 = Math.abs(p - ts), d2 = Math.abs(p - (ts + len)); if (d1 < bd){ bd = d1; best = p; hit = p; } if (d2 < bd){ bd = d2; best = p - len; hit = p; } }
@@ -2195,7 +2270,7 @@ inner.addEventListener('pointermove', e => {
     drag.toOver = c.kind !== 'card' && e.clientY < orc.bottom + 2;
     $('#trO').classList.toggle('droptgt', drag.toOver);
     if (drag.toOver){ drag.ts = ts; showSnapLine(ts); renderTimeline(); return; }
-    placeClip(c, ts, drag.base);
+    placeClip(c, ts === 0 ? Math.min(0, rawTs) : ts, drag.base);
     showSnapLine(hit);
     renderTimeline();
     return;
@@ -2246,9 +2321,11 @@ inner.addEventListener('pointermove', e => {
     renderTimeline(); updateTime(); syncInspector();
     return;
   }
-});
+}
 function endDrag(e){
   if (!drag) return;
+  if (edgeRaf){ cancelAnimationFrame(edgeRaf); edgeRaf = 0; }
+  dragPtr = null;
   const d = drag; drag = null;
   showSnapLine(null);
   if (d.kind === 'scrub'){ seekPreview(false); return; }   // lasciato il dito: fotogramma preciso (in streaming prima era quello chiave)
@@ -4551,7 +4628,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-11-30T22:00:00';
+const APP_BUILD = '2026-12-11T01:55:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
