@@ -467,7 +467,7 @@ body:has(#scrim:not([hidden])) .pastebar{display:none}
 </div>
 
 <div id="pool" aria-hidden="true"></div>
-<input type="file" id="fileMedia" accept="video/*,image/*,audio/*" multiple hidden>
+<input type="file" id="fileMedia" accept="video/*,image/*,audio/*,.mp3,.m4a,.wav,.aac,.aif,.aiff,.caf,.ogg,.opus,.flac,.mp4,.mov,.m4v,.webm,.jpg,.jpeg,.png,.heic,.webp,.gif" multiple hidden>
 <input type="file" id="fileLogo" accept="image/*" hidden>
 <div class="scrim" id="scrim" hidden></div>
 <div class="toast" id="toast" hidden></div>
@@ -1797,7 +1797,7 @@ async function makeThumb(m){
   } catch(e){}
   v.removeAttribute('src'); v.remove();
 }
-const isAudio = f => f.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(f.name);
+const isAudio = f => f.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|aif|aiff|caf|ogg|opus|flac)$/i.test(f.name);
 const isImage = f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|gif)$/i.test(f.name);
 
 async function importFiles(files, quiet){
@@ -4631,7 +4631,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T02:00:00';
+const APP_BUILD = '2026-12-11T03:25:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
