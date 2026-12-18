@@ -1855,12 +1855,12 @@ async function importFiles(files, quiet){
 }
 
 /* ---------- playback ---------- */
-let clock = { t0:0, p0:0 }, activeClipId = null, raf = 0, rate = 1;
+let clock = { t0:0, p0:0 }, activeClipId = null, raf = 0, rate = 1, audioMaster = null;
 function applyRate(){
   for (const m of media.values()) if (m.type === 'video' || m.type === 'audio'){ try { m.el.playbackRate = rate; } catch(e){} }
 }
 function videoEls(){ return [...media.values()].filter(m => m.type === 'video').map(m => m.el); }
-function pauseMedia(){ for (const m of media.values()) if ((m.type === 'video' || m.type === 'audio') && !m.el.paused) m.el.pause(); for (const r of ovEls.values()) if (!r.el.paused) r.el.pause(); activeClipId = null; }
+function pauseMedia(){ audioMaster = null; for (const m of media.values()) if ((m.type === 'video' || m.type === 'audio') && !m.el.paused) m.el.pause(); for (const r of ovEls.values()) if (!r.el.paused) r.el.pause(); activeClipId = null; }
 function syncOverlays(force, play){
   const liveIds = new Set();
   for (const ov of P.overlays || []){
@@ -1886,10 +1886,24 @@ function play(){
 function pause(){ if (!playing) return; playing = false; pauseMedia(); setPlayIcon(); seekPreview(); }
 function tick(now){
   if (!playing) return;
-  // Durante una clip video comanda il video: l'anteprima lo segue, così non serve riposizionarlo (niente scatti)
+  // Chi comanda il tempo durante la riproduzione:
+  // 1) se sotto c'è una canzone (o un audio) che sta suonando, comanda lei: l'orecchio si accorge subito di ogni salto,
+  //    l'occhio molto meno. Il video la segue e, se resta indietro (streaming che carica, cambio clip), viene riposizionato.
+  //    Prima comandava il video: quando si fermava a caricare la canzone veniva spostata avanti e indietro e "si sentiva malissimo".
+  // 2) altrimenti comanda il video; 3) se non c'è niente, l'orologio.
   const cur = clipAt(T);
+  audioMaster = null; let amLen = 0;
+  for (const a of P.audios){
+    const m = media.get(a.mediaId); if (!m || m.type !== 'audio') continue;
+    const L = audLen(a); if (T < a.start || T >= a.start + L) continue;
+    const el = m.el; if (el.paused || el.seeking || el.readyState < 3 || now - (m._playT || 0) < 400) continue;
+    if (L > amLen){ amLen = L; audioMaster = { a, m, el }; }
+  }
+  const tA = audioMaster ? audioMaster.a.start + (audioMaster.el.currentTime - audioMaster.a.offset)/aspd(audioMaster.a) : null;
   const vm = cur && cur.c.kind === 'video' && activeClipId === cur.c.id ? media.get(cur.c.mediaId) : null;
-  if (vm){
+  if (audioMaster && Math.abs(tA - (clock.p0 + (now - clock.t0)/1000*rate)) < 1){
+    T = tA; clock = { t0:now, p0:T };
+  } else if (vm){
     const el = vm.el, c = cur.c;
     if (el.ended || el.currentTime >= c.out - 0.02) T = cur.start + cur.len + 0.005;   // oltre la tolleranza di clipAt: altrimenti dopo l'ultima clip il tempo restava bloccato
     else if (!el.paused && !el.seeking && el.readyState >= 2) T = Math.max(T, cur.start + (el.currentTime - c.in)/spd(c));
@@ -1913,6 +1927,9 @@ function syncMedia(force){
         activeClipId = c.id; el.currentTime = target; try { el.playbackRate = rate*spd(c); } catch(e){} el.play().catch(()=>{});
       } else {
         if (el.paused && !el.ended) el.play().catch(()=>{});
+        // con la canzone che comanda, il video la segue: se è rimasto indietro o avanti lo riposiziono (al massimo ogni 1,5 s)
+        const now = performance.now();
+        if (audioMaster && !el.seeking && now - (m._vseekT || 0) > 1500 && Math.abs(el.currentTime - target) > 0.35*spd(c)){ m._vseekT = now; el.currentTime = target; }
       }
     }
   } else if (activeClipId !== (o && o.c.id)){
@@ -1937,14 +1954,12 @@ function syncMedia(force){
     // Sull'iPhone l'audio parte sempre un po' in ritardo, quindi saltava avanti di continuo e si perdevano pezzi di parole.
     // Ora: salto solo se è sfasato tanto (oltre 1 s) o se riparto; per piccoli sfasamenti lo faccio andare un filo
     // più veloce o più lento finché non si riallinea, senza tagli. Appena partito gli lascio il tempo di avviarsi.
+    // la canzone che comanda il tempo non va mai toccata; gli altri audio si riallineano solo se sfasati di oltre 0,3 s
+    // (niente più "accelera/rallenta un filo": sulla musica si sentiva come un'onda)
     const now = performance.now(), drift = (el.currentTime - target)/sp;
-    if (force || (!el.seeking && now - (m._playT || 0) > 900 && Math.abs(drift) > 1.0)){ el.currentTime = target; m._playT = now; }
-    else if (!el.paused && !el.seeking && now - (m._playT || 0) > 900){
-      // correggo solo oltre 0,2 s e smetto sotto 0,05 s: sotto quella soglia non si sente e cambiare velocità di continuo darebbe fastidio
-      if (Math.abs(drift) > 0.2) m._nudge = true; else if (Math.abs(drift) < 0.05) m._nudge = false;
-      const want = m._nudge ? base*(drift > 0 ? 0.95 : 1.05) : base;
-      if (Math.abs(el.playbackRate - want) > 0.001) try { el.playbackRate = want; } catch(e){}
-    }
+    const isMaster = audioMaster && audioMaster.el === el;
+    if (force || (!isMaster && !el.seeking && now - (m._playT || 0) > 900 && Math.abs(drift) > 0.3)){ el.currentTime = target; m._playT = now; }
+    if (Math.abs(el.playbackRate - base) > 0.001) try { el.playbackRate = base; } catch(e){}
     if (el.paused){ try { el.playbackRate = base; } catch(e){} m._playT = now; el.play().catch(()=>{}); }
     live.add(el);
   }
@@ -4762,7 +4777,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-18T01:20:00';
+const APP_BUILD = '2026-12-18T01:45:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
