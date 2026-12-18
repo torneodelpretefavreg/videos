@@ -1198,44 +1198,57 @@ function clipsDur(){ let s = 0; for (const c of P.clips) s += (c.gap > 0 ? c.gap
 // - se resta nello stesso ordine: le altre restano dove sono (vengono spinte avanti solo se si sovrapporrebbero) e si possono lasciare spazi vuoti
 // - se la porti oltre un'altra clip (in fondo, all'inizio, saltando quelle in mezzo): il buco che lascia si richiude da solo
 //   e, se la lasci sopra una clip, si infila prima o dopo di lei spingendo avanti quelle che seguono (come la timeline magnetica di Final Cut)
-function placeClip(c, ts, base, grab){
+function placeClip(c, ts, base, grab){ placeClips([c], ts, base, grab); }
+// come placeClip ma per un gruppo di clip selezionate insieme: si spostano come un blocco unico,
+// tenendo il loro ordine e gli spazi tra loro (se erano attaccate restano attaccate)
+function placeClips(cs, ts, base, grab){
   const abs = base || new Map(layout().map(o => [o.c, o.start]));
-  const others = P.clips.filter(x => x !== c).sort((a,b) => abs.get(a) - abs.get(b));
-  const len = clipLen(c), s0 = abs.has(c) ? abs.get(c) : Infinity;
-  // il nuovo ordine lo decide il punto dove tieni la clip (il mouse o il dito), confrontato con le altre clip dove sono ADESSO:
-  // così una clip lunga presa e spostata di poco non scavalca quelle corte che ha vicino
+  const inB = new Set(cs);
+  const others = P.clips.filter(x => !inB.has(x)).sort((a,b) => abs.get(a) - abs.get(b));
+  const block = [...cs].sort((a,b) => abs.get(a) - abs.get(b));
+  // spazi interni al blocco: tenuti solo tra clip del blocco che erano una dopo l'altra
+  const ord = [...P.clips].sort((a,b) => abs.get(a) - abs.get(b));
+  const innerGap = new Map(block.map((b, i) => { const k = ord.indexOf(b); return [b, i > 0 && ord[k-1] === block[i-1] ? (b.gap || 0) : 0]; }));
+  const len = block.reduce((acc, b) => acc + innerGap.get(b) + clipLen(b), 0);
+  const s0 = abs.has(block[0]) ? abs.get(block[0]) : Infinity;
+  // il nuovo ordine lo decide il punto dove tieni (mouse o dito) confrontato con le altre clip dove sono ADESSO
   const pt = ts + (grab != null ? clamp(grab, 0, len) : len/2);
   ts = Math.max(0, ts);
   const origIdx = others.filter(x => abs.get(x) < s0).length;
-  // posizioni delle altre con il buco di c richiuso
-  const closed = new Map(others.map(x => [x, abs.get(x) >= s0 ? Math.max(0, abs.get(x) - len) : abs.get(x)]));
+  // posizioni delle altre con il buco lasciato dal blocco richiuso
+  const closed = new Map(others.map(x => { let sh = 0; for (const b of block) if (abs.get(b) < abs.get(x)) sh += clipLen(b) + innerGap.get(b); return [x, Math.max(0, abs.get(x) - sh)]; }));
   let idx = others.findIndex(o => abs.get(o) + clipLen(o)/2 > pt); if (idx < 0) idx = others.length;
-  const seq = [...others]; seq.splice(idx, 0, c);
-  let want;
+  const seq = [...others]; seq.splice(idx, 0, ...block);
+  let want, start;
   if (idx === origIdx){
-    want = new Map(abs); want.set(c, ts);
+    want = new Map(abs); start = ts;
   } else {
     want = new Map(closed);
     const overlaps = others.some(o => ts < closed.get(o) + clipLen(o) - 0.01 && ts + len > closed.get(o) + 0.01);
     const prev = others[idx - 1], next = others[idx];
     const prevEnd = prev ? closed.get(prev) + clipLen(prev) : 0;
     if (overlaps){
-      // lasciata sopra un'altra clip: si infila lì e tutto quello che viene dopo slitta avanti
-      const at = next ? Math.max(prevEnd, closed.get(next)) : prevEnd;
-      want.set(c, at);
+      // lasciato sopra altre clip: si infila lì e tutto quello che viene dopo slitta avanti
+      start = next ? Math.max(prevEnd, closed.get(next)) : prevEnd;
       for (let k = idx; k < others.length; k++) want.set(others[k], closed.get(others[k]) + len);
     } else {
-      // in uno spazio vuoto: resta lì; se è vicina alla clip prima o dopo, si attacca
+      // in uno spazio vuoto: resta lì; se è vicino alla clip prima o dopo, si attacca
       const tol = Math.max(1, 24/Math.max(pps, 0.001));
       let st = ts;
-      if (!next) st = prevEnd;   // portata in fondo: si attacca all'ultima clip, niente nero in mezzo
+      if (!next) st = prevEnd;   // portato in fondo: si attacca all'ultima clip, niente nero in mezzo
       else if (Math.abs(st - prevEnd) < tol) st = prevEnd;
-      else if (next && Math.abs(st + len - closed.get(next)) < tol) st = closed.get(next) - len;
-      want.set(c, Math.max(prevEnd, st));
+      else if (Math.abs(st + len - closed.get(next)) < tol) st = closed.get(next) - len;
+      start = Math.max(prevEnd, st);
     }
   }
   let cur = 0;
-  for (const x of seq){ const st = Math.max(want.has(x) ? want.get(x) : cur, cur); const g = st - cur; x.gap = g > 0.01 ? Math.round(g*1000)/1000 : 0; cur += x.gap + clipLen(x); }
+  for (const x of seq){
+    let st;
+    if (x === block[0]) st = Math.max(start, cur);
+    else if (inB.has(x)) st = cur + innerGap.get(x);
+    else st = Math.max(want.has(x) ? want.get(x) : cur, cur);
+    const g = st - cur; x.gap = g > 0.01 ? Math.round(g*1000)/1000 : 0; cur += x.gap + clipLen(x);
+  }
   P.clips = seq;
 }
 // traccia sopra (sovrapposizioni)
@@ -2164,6 +2177,20 @@ inner.addEventListener('pointerdown', e => {
     drag = { kind:'trim', side:h.dataset.h, c, x0:e.clientX, in0:c.in, out0:c.out, dur0:c.dur, snap:false };
     inner.setPointerCapture(e.pointerId); e.preventDefault(); return;
   }
+  // più elementi selezionati insieme (⌘/Ctrl + clic): trascinandone uno si spostano tutti insieme
+  const hitG = clipEl ? { type:'clip', id:clipEl.dataset.clip } : textEl ? { type:'text', id:textEl.dataset.text } : audEl ? { type:'audio', id:audEl.dataset.audio } : null;
+  if (hitG && !h && multi.length > 1 && inMulti(hitG.type, hitG.id) && !(e.metaKey || e.ctrlKey || e.shiftKey)){
+    const L0 = layout(), base = new Map(L0.map(o => [o.c, o.start]));
+    const gClips = P.clips.filter(c => inMulti('clip', c.id));
+    const gTexts = P.texts.filter(x => inMulti('text', x.id)).map(x => ({ x, s:x.start, e:x.end }));
+    const gAud = P.audios.filter(a => inMulti('audio', a.id)).map(a => ({ a, s:a.start }));
+    const first = gClips.length ? gClips.reduce((m, c) => base.get(c) < base.get(m) ? c : m) : null;
+    const bs = first ? base.get(first) : 0;
+    pause();
+    drag = { kind:'groupmove', hit:hitG, x0:e.clientX, y0:e.clientY, moving:false, base, order:[...P.clips], gaps:P.clips.map(x => x.gap || 0),
+      gClips, first, gTexts, gAud, bs, grab:tOf(e.clientX - inner.getBoundingClientRect().left) - bs, T0:T };
+    inner.setPointerCapture(e.pointerId); e.preventDefault(); return;
+  }
   if (clipEl && !h && !(e.metaKey || e.ctrlKey || e.shiftKey) && (clipEl.classList.contains('sel') || e.pointerType === 'mouse')){
     const c = P.clips.find(c => c.id === clipEl.dataset.clip);
     const L0 = layout();
@@ -2189,7 +2216,7 @@ inner.addEventListener('pointerdown', e => {
 });
 // mentre trascini un elemento verso il bordo della timeline, la timeline scorre da sola (anche tenendo il dito fermo)
 // e l'elemento resta sotto al dito: così lo porti in fondo o all'inizio scavalcando quello che c'è in mezzo
-const SHIFT_KINDS = new Set(['clipmove','trim','text','audio','over']);
+const SHIFT_KINDS = new Set(['clipmove','groupmove','trim','text','audio','over']);
 let dragPtr = null, edgeRaf = 0;
 inner.addEventListener('pointerdown', () => { if (drag) drag.sl0 = scroller.scrollLeft; });
 inner.addEventListener('pointermove', e => {
@@ -2206,7 +2233,7 @@ function dragStep(){
 }
 function edgeActive(){
   if (!drag || !SHIFT_KINDS.has(drag.kind)) return false;
-  return drag.kind === 'clipmove' ? !!drag.moving : !!drag.snap;
+  return (drag.kind === 'clipmove' || drag.kind === 'groupmove') ? !!drag.moving : !!drag.snap;
 }
 function edgeLoop(){
   if (edgeRaf) return;
@@ -2263,6 +2290,28 @@ function dragMove(e){
     showSnapLine(hit);
     T = clamp(drag.side === 'r' ? x.end - 0.05 : x.start + 0.45, 0, total());
     renderTimeline(); seekPreview(); updateTime(); syncInspector();
+    return;
+  }
+  if (drag.kind === 'groupmove'){
+    if (!drag.moving){
+      if (Math.abs(e.clientX - drag.x0) < 6 && Math.abs(e.clientY - drag.y0) < 12) return;
+      drag.moving = true; pause(); snapshot(); document.body.classList.add('clipdrag');
+    }
+    let d = (e.clientX - drag.x0)/pps;
+    // niente oltre l'inizio per testi e audio; le clip si fermano a 0 da sole
+    const mins = [...drag.gTexts.map(t => t.s), ...drag.gAud.map(g => g.s)];
+    if (mins.length) d = Math.max(d, -Math.min(...mins));
+    if (drag.gClips.length){
+      P.clips = [...drag.order]; drag.order.forEach((x, k) => x.gap = drag.gaps[k]);
+      const raw = drag.bs + d;
+      placeClips(drag.gClips, raw < 0 ? raw : raw, drag.base, drag.grab);
+      // testi e audio del gruppo seguono le clip di quanto si sono spostate davvero (anche se si sono "attaccate")
+      const nf = layout().find(o => o.c === drag.first);
+      if (nf) d = Math.max(nf.start - drag.bs, mins.length ? -Math.min(...mins) : -Infinity);
+    }
+    drag.gTexts.forEach(t => { t.x.start = t.s + d; t.x.end = t.e + d; });
+    drag.gAud.forEach(g => { g.a.start = g.s + d; });
+    renderTimeline(); updateTime();
     return;
   }
   if (drag.kind === 'clipmove'){
@@ -2366,6 +2415,10 @@ function endDrag(e){
     multi = [];
     select(hit);
     setT(t);
+  } else if (d.kind === 'groupmove'){
+    document.body.classList.remove('clipdrag');
+    if (d.moving){ renderTimeline(); renderInspector(); seekPreview(); updateTime(); scheduleSave(); }
+    else if (e.type === 'pointerup'){ multi = []; select(d.hit); setT(tOf(e.clientX - inner.getBoundingClientRect().left)); }
   } else if (d.kind === 'clipmove'){
     document.body.classList.remove('clipdrag'); $('#trO').classList.remove('droptgt');
     if (d.moving && d.toOver && e.type === 'pointerup'){ showSnapLine(null); toOverlay(d.c, d.ts); return; }
@@ -4709,7 +4762,7 @@ scrim.addEventListener('click', e => { if (e.target === scrim && !abortCtl) clos
 
 
 /* ---------- aggiornamenti dell'app ---------- */
-const APP_BUILD = '2026-12-11T04:00:00';
+const APP_BUILD = '2026-12-18T01:20:00';
 const onPages = () => location.protocol === 'https:' && /\.github\.io$/.test(location.hostname);
 const BUILD_RE = new RegExp("APP_" + "BUILD = '([0-9T:.-]+)'");
 let lastUpdCheck = 0, updDismissed = null, userActed = false;
